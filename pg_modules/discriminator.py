@@ -4,9 +4,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+
 from pg_modules.blocks import DownBlock, DownBlockPatch, conv2d
 from pg_modules.projector import F_RandomProj
 from pg_modules.diffaug import DiffAugment
+
 
 
 class SingleDisc(nn.Module):
@@ -39,17 +41,40 @@ class SingleDisc(nn.Module):
             layers += [conv2d(nc, nfc[256], 3, 1, 1, bias=False),
                        nn.LeakyReLU(0.2, inplace=True)]
 
-        # Down Blocks
+        # Down Blocks - use adaptive strategy for small feature maps
         DB = partial(DownBlockPatch, separable=separable) if patch else partial(DownBlock, separable=separable)
-        while start_sz > end_sz:
-            layers.append(DB(nfc[start_sz],  nfc[start_sz//2]))
-            start_sz = start_sz // 2
+        
+        # Only downsample if we won't go below 4x4
+        current_sz = start_sz
+        while current_sz > end_sz and current_sz > 4:
+            layers.append(DB(nfc[current_sz], nfc[current_sz//2]))
+            current_sz = current_sz // 2
+        
+        # If we're at a small resolution, use 3x3 convs instead of downsampling
+        if current_sz > end_sz:
+            while current_sz > end_sz:
+                # Use 3x3 conv without downsampling for very small feature maps
+                layers.append(nn.Sequential(
+                    conv2d(nfc[current_sz], nfc[current_sz//2], 3, 1, 1, bias=False),
+                    nn.LeakyReLU(0.2, inplace=True)
+                ))
+                current_sz = current_sz // 2
 
-        layers.append(conv2d(nfc[end_sz], 1, 4, 1, 0, bias=False))
+        # Final output layer with adaptive kernel size
+        if end_sz <= 4:
+            # Use 3x3 or 1x1 kernel for small feature maps
+            final_kernel = 3 if end_sz == 4 else 1
+            final_padding = 1 if end_sz == 4 else 0
+        else:
+            final_kernel = 4
+            final_padding = 1
+            
+        layers.append(conv2d(nfc[end_sz], 1, final_kernel, 1, final_padding, bias=False))
         self.main = nn.Sequential(*layers)
 
     def forward(self, x, c):
         return self.main(x)
+
 
 
 class SingleDiscCond(nn.Module):
@@ -85,15 +110,32 @@ class SingleDiscCond(nn.Module):
             layers += [conv2d(nc, nfc[256], 3, 1, 1, bias=False),
                        nn.LeakyReLU(0.2, inplace=True)]
 
-        # Down Blocks
+        # Down Blocks - use adaptive strategy for small feature maps
         DB = partial(DownBlockPatch, separable=separable) if patch else partial(DownBlock, separable=separable)
-        while start_sz > end_sz:
-            layers.append(DB(nfc[start_sz],  nfc[start_sz//2]))
-            start_sz = start_sz // 2
+        
+        # Only downsample if we won't go below 4x4
+        current_sz = start_sz
+        while current_sz > end_sz and current_sz > 4:
+            layers.append(DB(nfc[current_sz], nfc[current_sz//2]))
+            current_sz = current_sz // 2
+        
+        # If we're at a small resolution, use 3x3 convs instead of downsampling
+        if current_sz > end_sz:
+            while current_sz > end_sz:
+                layers.append(nn.Sequential(
+                    conv2d(nfc[current_sz], nfc[current_sz//2], 3, 1, 1, bias=False),
+                    nn.LeakyReLU(0.2, inplace=True)
+                ))
+                current_sz = current_sz // 2
+                
         self.main = nn.Sequential(*layers)
 
         # additions for conditioning on class information
-        self.cls = conv2d(nfc[end_sz], self.cmap_dim, 4, 1, 0, bias=False)
+        # Use adaptive kernel size
+        cls_kernel = 3 if end_sz <= 4 else 4
+        cls_padding = 1 if end_sz <= 4 else 1
+        self.cls = conv2d(nfc[end_sz], self.cmap_dim, cls_kernel, 1, cls_padding, bias=False)
+        
         self.embed = nn.Embedding(num_embeddings=c_dim, embedding_dim=embedding_dim)
         self.embed_proj = nn.Sequential(
             nn.Linear(self.embed.embedding_dim, self.cmap_dim),
@@ -111,12 +153,13 @@ class SingleDiscCond(nn.Module):
         return out
 
 
+
 class MultiScaleD(nn.Module):
     def __init__(
         self,
         channels,
         resolutions,
-        num_discs=1,
+        num_discs=None,
         proj_type=2,  # 0 = no projection, 1 = cross channel mixing, 2 = cross scale mixing
         cond=0,
         separable=False,
@@ -125,7 +168,13 @@ class MultiScaleD(nn.Module):
     ):
         super().__init__()
 
-        assert num_discs in [1, 2, 3, 4]
+        # Automatically determine num_discs based on available resolutions
+        if num_discs is None:
+            num_discs = len(resolutions)
+        
+        # Clamp to available resolutions
+        num_discs = min(num_discs, len(resolutions))
+        assert num_discs >= 1
 
         # the first disc is on the lowest level of the backbone
         self.disc_in_channels = channels[:num_discs]
@@ -135,7 +184,9 @@ class MultiScaleD(nn.Module):
         mini_discs = []
         for i, (cin, res) in enumerate(zip(self.disc_in_channels, self.disc_in_res)):
             start_sz = res if not patch else 16
-            mini_discs += [str(i), Disc(nc=cin, start_sz=start_sz, end_sz=8, separable=separable, patch=patch)],
+            # Use smaller end_sz for very small input resolutions
+            end_sz = max(4, min(8, start_sz // 2))
+            mini_discs += [str(i), Disc(nc=cin, start_sz=start_sz, end_sz=end_sz, separable=separable, patch=patch)],
         self.mini_discs = nn.ModuleDict(mini_discs)
 
     def forward(self, features, c):
@@ -145,6 +196,7 @@ class MultiScaleD(nn.Module):
 
         all_logits = torch.cat(all_logits, dim=1)
         return all_logits
+
 
 
 class ProjectedDiscriminator(torch.nn.Module):

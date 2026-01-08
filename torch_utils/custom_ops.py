@@ -6,6 +6,7 @@
 # distribution of this software and related documentation without an express
 # license agreement from NVIDIA CORPORATION is strictly prohibited.
 
+
 import glob
 import hashlib
 import importlib
@@ -14,17 +15,22 @@ import re
 import shutil
 import uuid
 
+
 import torch
 import torch.utils.cpp_extension
 from torch.utils.file_baton import FileBaton
 
+
 #----------------------------------------------------------------------------
 # Global options.
 
+
 verbosity = 'brief' # Verbosity level: 'none', 'brief', 'full'
+
 
 #----------------------------------------------------------------------------
 # Internal helper funcs.
+
 
 def _find_compiler_bindir():
     patterns = [
@@ -39,7 +45,9 @@ def _find_compiler_bindir():
             return matches[-1]
     return None
 
+
 #----------------------------------------------------------------------------
+
 
 def _get_mangled_gpu_name():
     name = torch.cuda.get_device_name().lower()
@@ -51,10 +59,13 @@ def _get_mangled_gpu_name():
             out.append('-')
     return ''.join(out)
 
+
 #----------------------------------------------------------------------------
 # Main entry point for compiling and loading C++/CUDA plugins.
 
+
 _cached_plugins = dict()
+
 
 def get_plugin(module_name, sources, headers=None, source_dir=None, **build_kwargs):
     assert verbosity in ['none', 'brief', 'full']
@@ -89,6 +100,11 @@ def get_plugin(module_name, sources, headers=None, source_dir=None, **build_kwar
         # Unset it to let nvcc decide based on what's available on the
         # machine.
         os.environ['TORCH_CUDA_ARCH_LIST'] = ''
+
+        # Add flag to allow VS 2025 with CUDA 11.8
+        if 'extra_cuda_cflags' not in build_kwargs:
+            build_kwargs['extra_cuda_cflags'] = []
+        build_kwargs['extra_cuda_cflags'].append('-allow-unsupported-compiler')
 
         # Incremental build md5sum trickery.  Copies all the input source files
         # into a cached build directory under a combined md5 digest of the input
@@ -153,5 +169,6 @@ def get_plugin(module_name, sources, headers=None, source_dir=None, **build_kwar
         print('Done.')
     _cached_plugins[module_name] = module
     return module
+
 
 #----------------------------------------------------------------------------

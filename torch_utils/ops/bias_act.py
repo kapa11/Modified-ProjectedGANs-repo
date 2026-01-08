@@ -6,17 +6,22 @@
 # distribution of this software and related documentation without an express
 # license agreement from NVIDIA CORPORATION is strictly prohibited.
 
+
 """Custom PyTorch ops for efficient bias and activation."""
+
 
 import os
 import numpy as np
 import torch
 import dnnlib
 
+
 from .. import custom_ops
 from .. import misc
 
+
 #----------------------------------------------------------------------------
+
 
 activation_funcs = {
     'linear':   dnnlib.EasyDict(func=lambda x, **_:         x,                                          def_alpha=0,    def_gain=1,             cuda_idx=1, ref='',  has_2nd_grad=False),
@@ -30,10 +35,13 @@ activation_funcs = {
     'swish':    dnnlib.EasyDict(func=lambda x, **_:         torch.sigmoid(x) * x,                       def_alpha=0,    def_gain=np.sqrt(2),    cuda_idx=9, ref='x', has_2nd_grad=True),
 }
 
+
 #----------------------------------------------------------------------------
+
 
 _plugin = None
 _null_tensor = torch.empty([0])
+
 
 def _init():
     global _plugin
@@ -47,7 +55,9 @@ def _init():
         )
     return True
 
+
 #----------------------------------------------------------------------------
+
 
 def bias_act(x, b=None, dim=1, act='linear', alpha=None, gain=None, clamp=None, impl='cuda'):
     r"""Fused bias and activation function.
@@ -81,11 +91,16 @@ def bias_act(x, b=None, dim=1, act='linear', alpha=None, gain=None, clamp=None, 
     """
     assert isinstance(x, torch.Tensor)
     assert impl in ['ref', 'cuda']
-    if impl == 'cuda' and x.device.type == 'cuda' and _init():
+    
+    # Force ref implementation - VS 2025 incompatible with CUDA 11.8
+    impl = 'ref'
+    if False:  # Skip CUDA compilation
         return _bias_act_cuda(dim=dim, act=act, alpha=alpha, gain=gain, clamp=clamp).apply(x, b)
     return _bias_act_ref(x=x, b=b, dim=dim, act=act, alpha=alpha, gain=gain, clamp=clamp)
 
+
 #----------------------------------------------------------------------------
+
 
 @misc.profiled_function
 def _bias_act_ref(x, b=None, dim=1, act='linear', alpha=None, gain=None, clamp=None):
@@ -119,9 +134,12 @@ def _bias_act_ref(x, b=None, dim=1, act='linear', alpha=None, gain=None, clamp=N
         x = x.clamp(-clamp, clamp) # pylint: disable=invalid-unary-operand-type
     return x
 
+
 #----------------------------------------------------------------------------
 
+
 _bias_act_cuda_cache = dict()
+
 
 def _bias_act_cuda(dim=1, act='linear', alpha=None, gain=None, clamp=None):
     """Fast CUDA implementation of `bias_act()` using custom ops.
@@ -205,5 +223,6 @@ def _bias_act_cuda(dim=1, act='linear', alpha=None, gain=None, clamp=None):
     # Add to cache.
     _bias_act_cuda_cache[key] = BiasActCuda
     return BiasActCuda
+
 
 #----------------------------------------------------------------------------

@@ -32,11 +32,21 @@ def _make_scratch_csm(scratch, in_channels, cout, expand):
 
 def _make_efficientnet(model):
     pretrained = nn.Module()
-    pretrained.layer0 = nn.Sequential(model.conv_stem, model.bn1, model.act1, *model.blocks[0:2])
+    # Handle different timm versions - try multiple attribute names
+    try:
+        act_layer = model.act
+    except AttributeError:
+        try:
+            act_layer = model.act1
+        except AttributeError:
+            act_layer = nn.SiLU(inplace=True)  # Default activation for EfficientNet
+    
+    pretrained.layer0 = nn.Sequential(model.conv_stem, model.bn1, act_layer, *model.blocks[0:2])
     pretrained.layer1 = nn.Sequential(*model.blocks[2:3])
     pretrained.layer2 = nn.Sequential(*model.blocks[3:5])
     pretrained.layer3 = nn.Sequential(*model.blocks[5:9])
     return pretrained
+
 
 
 def calc_channels(pretrained, inp_res=224):
@@ -67,15 +77,25 @@ def _make_projector(im_res, cout, proj_type, expand=False):
     # of down blocks in the discriminators. Interestingly, the best results are achieved
     # by fixing this to 256, ie., we use the same number of down blocks per discriminator
     # independent of the dataset resolution
-    im_res = 256
-    pretrained.RESOLUTIONS = [im_res//4, im_res//8, im_res//16, im_res//32]
-    pretrained.CHANNELS = calc_channels(pretrained)
+    # Use actual image resolution instead of fixed 256
+    im_res = im_res  # Keep the parameter
+    resolutions = [im_res//4, im_res//8, im_res//16, im_res//32]
+    # Filter out resolutions that are too small (< 4x4)
+    resolutions = [r for r in resolutions if r >= 4]
+    pretrained.RESOLUTIONS = resolutions
+
+    # Calculate channels and trim to match number of valid resolutions
+    all_channels = calc_channels(pretrained)
+    pretrained.CHANNELS = all_channels[:len(resolutions)]
 
     if proj_type == 0: return pretrained, None
 
     ### Build CCM
     scratch = nn.Module()
+    # Only use channels for valid resolutions
     scratch = _make_scratch_ccm(scratch, in_channels=pretrained.CHANNELS, cout=cout, expand=expand)
+    # Trim output channels to match resolutions
+    scratch.CHANNELS = scratch.CHANNELS[:len(pretrained.RESOLUTIONS)]
     pretrained.CHANNELS = scratch.CHANNELS
 
     if proj_type == 1: return pretrained, scratch
@@ -116,13 +136,12 @@ class F_RandomProj(nn.Module):
         out2 = self.pretrained.layer2(out1)
         out3 = self.pretrained.layer3(out2)
 
-        # start enumerating at the lowest layer (this is where we put the first discriminator)
-        out = {
-            '0': out0,
-            '1': out1,
-            '2': out2,
-            '3': out3,
-        }
+        # Only include features for valid resolutions
+        feature_maps = [out0, out1, out2, out3]
+        out = {}
+        for i in range(len(self.RESOLUTIONS)):
+            out[str(i)] = feature_maps[i]
+
 
         if self.proj_type == 0: return out
 
